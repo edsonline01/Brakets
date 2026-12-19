@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verificador de bracket e combos para Commander</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1b2430">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9edf0;--panel:#fff;--ink:#1b2430;--mute:#5a6675;--line:#cfd6dd;--acc:#0f766e;--bad:#b42318;--warn:#b45309;
+--b1:#6aa7c9;--b2:#4f9d8a;--b3:#c9a227;--b4:#d9692b;--b5:#b42318}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Source Sans 3",system-ui,sans-serif}
+main{max-width:920px;margin:0 auto;padding:28px 18px 60px}
+h1,h2,h3{font-family:"Bricolage Grotesque",system-ui,sans-serif;line-height:1.15;margin:0}
+h1{font-size:2.1rem;font-weight:800}
+h2{font-size:1.3rem;margin:0 0 10px}
+.sub{color:var(--mute);margin:6px 0 22px;max-width:62ch}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+label{font-weight:600;display:block;margin-bottom:5px}
+input,textarea{width:100%;font:inherit;padding:9px 11px;border:1px solid var(--line);border-radius:6px;background:#fbfcfd;color:var(--ink)}
+textarea{min-height:230px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;resize:vertical}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button{font:inherit;font-weight:600;background:var(--ink);color:#fff;border:0;border-radius:6px;padding:10px 20px;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+.row{display:grid;gap:14px}
+#status{margin-left:12px;color:var(--mute)}
+.meter{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:12px 0}
+.seg{height:46px;border-radius:5px;background:#e4e8ec;display:flex;align-items:center;justify-content:center;font-family:"Bricolage Grotesque",sans-serif;font-weight:800;color:#8995a3}
+.seg.on{color:#fff}
+.verdict{font-size:1.15rem}
+.verdict strong{font-family:"Bricolage Grotesque",sans-serif}
+ul.flags{margin:8px 0 0;padding-left:20px}
+.tag{display:inline-block;font-size:.8rem;font-weight:600;padding:1px 8px;border-radius:99px;background:#e4e8ec;margin-left:6px}
+.tag.bad{background:#fde4e1;color:var(--bad)}.tag.warn{background:#fdecc8;color:var(--warn)}.tag.ok{background:#d5efe9;color:var(--acc)}
+.combo{border-top:1px solid var(--line);padding:12px 0}
+.combo:first-of-type{border-top:0}
+.combo h3{font-size:1.05rem}
+.steps{white-space:pre-line;margin:6px 0;color:#2c3744}
+.small{font-size:.9rem;color:var(--mute)}
+a{color:var(--acc)}
+details summary{cursor:pointer;font-weight:600}
+.err{color:var(--bad);font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Verificador de bracket e combos</h1>
+<p class="sub">Cole a decklist e o comandante. A página consulta o Scryfall (cartas e Game Changers) e o Commander Spellbook (combos) e diz o bracket mínimo que a lista exige.</p>
+
+<section class="panel row">
+  <div><label for="cmd">Comandante</label><input id="cmd" placeholder="Ex.: Atraxa, Praetors' Voice" autocomplete="off"></div>
+  <div><label for="cmd2">Segundo comandante (opcional: Partner, Antecedente, Doctor's Companion...)</label><input id="cmd2" placeholder="Ex.: Thrasios, Triton Hero" autocomplete="off"></div>
+  <div><label for="deck">Decklist (uma carta por linha, ex.: 1 Sol Ring)</label>
+    <input id="file" type="file" accept=".txt,.csv,text/plain,text/csv" aria-label="Carregar lista em arquivo de texto" style="margin-bottom:8px">
+    <textarea id="deck" spellcheck="false"></textarea></div>
+  <div><button id="go">Analisar lista</button><span id="status" role="status"></span></div>
+</section>
+
+<div id="out" hidden>
+  <section class="panel" id="verdict"></section>
+  <section class="panel" id="sanity"></section>
+  <section class="panel" id="combos"></section>
+</div>
+
+<p class="small">O bracket calculado é o mínimo exigido pelas regras objetivas (Game Changers, combos de 2 cartas, extra turns em cadeia, destruição em massa de terrenos). Extra turns, tutores e destruição de terrenos são detectados por heurística no texto das cartas. A diferença entre bracket 1 e 2, ou entre 4 e 5, depende da intenção e do poder real do deck, e só você e sua mesa podem decidir.</p>
+</main>
+
+<script>
+// Soma máxima de valor de mana das duas cartas para um combo ser considerado "cedo" (bracket 3 não permite combos de 2 cartas cedo).
+const CMC_CEDO = 7;
+const MASS_LAND_DENIAL = ["Armageddon","Ravages of War","Catastrophe","Decree of Annihilation","Jokulhaups","Obliterate","Devastation","Ruination","Sunder","Boom // Bust","Impending Disaster","Wake of Destruction","Global Ruin","Balance of Power"];
+const BASICS = ["Plains","Island","Swamp","Mountain","Forest","Wastes","Snow-Covered Plains","Snow-Covered Island","Snow-Covered Swamp","Snow-Covered Mountain","Snow-Covered Forest"];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const COLORS = ["var(--b1)","var(--b2)","var(--b3)","var(--b4)","var(--b5)"];
+
+function parseDeck(text){
+  const map = new Map();
+  for (let raw of text.split(/\r?\n/)){
+    let line = raw.trim();
+    if (!line || line.startsWith("//") || line.startsWith("#")) continue;
+    if (/^(sideboard|maybeboard|maybe)\b/i.test(line)) break;
+    if (/^(commander|deck|companion|mainboard)\s*:?$/i.test(line)) continue;
+    line = line.replace(/^SB:\s*/i,"");
+    let qty = 1;
+    const m = line.match(/^(\d+)\s*x?\s+(.+)$/i);
+    if (m){ qty = parseInt(m[1],10); line = m[2]; }
+    line = line.replace(/\s+\*[A-Za-z]+\*\s*$/,"").replace(/\s+\([A-Za-z0-9]{2,6}\)\s*[\w★-]*\s*$/,"").trim();
+    if (!line) continue;
+    map.set(line, (map.get(line)||0) + qty);
+  }
+  return map;
+}
+
+async function fetchCards(names){
+  const found = new Map(), missing = [];
+  for (let i=0;i<names.length;i+=75){
+    const batch = names.slice(i,i+75);
+    const r = await fetch("https://api.scryfall.com/cards/collection",{
+      method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},
+      body:JSON.stringify({identifiers:batch.map(name=>({name}))})});
+    if (!r.ok) throw new Error("Scryfall respondeu "+r.status);
+    const j = await r.json();
+    (j.data||[]).forEach(c=>{
+      found.set(c.name.toLowerCase(), c);
+      if (c.name.includes(" // ")) found.set(c.name.split(" // ")[0].toLowerCase(), c);
+    });
+    (j.not_found||[]).forEach(n=>missing.push(n.name));
+    await sleep(120);
+  }
+  return {found, missing};
+}
+
+const oracle = c => (c.oracle_text ?? (c.card_faces||[]).map(f=>f.oracle_text||"").join("\n")) || "";
+
+function analyzeCards(deckMap, found){
+  const gc=[], mld=[], extra=[], tutors=[], colorBad=[], dupes=[];
+  let total=0;
+  for (const [name,qty] of deckMap){
+    total += qty;
+    const c = found.get(name.toLowerCase());
+    if (qty>1 && !BASICS.includes(name) && !(c && /any number of cards named|a deck can have any number/i.test(oracle(c)))) dupes.push(name);
+    if (!c) continue;
+    if (c.game_changer) gc.push(c.name);
+    if (MASS_LAND_DENIAL.includes(c.name)) mld.push(c.name);
+    const t = oracle(c);
+    if (/extra turn/i.test(t)) extra.push(c.name);
+    if (/search your library for (a|an|up to \w+)\s+(?!basic|land|plains|island|swamp|mountain|forest)[^.]*?card/i.test(t) && !/\bland\b/i.test(t.split("Search your library")[1]?.slice(0,60)||"")) tutors.push(c.name);
+  }
+  return {gc,mld,extra,tutors,dupes,total};
+}
+
+async function fetchCombos(deckMap, commanders){
+  const cl = commanders.map(c=>c.toLowerCase());
+  const body = {main:[...deckMap].filter(([n])=>!cl.includes(n.toLowerCase())).map(([card,quantity])=>({card,quantity})),
+                commanders:commanders.map(card=>({card,quantity:1}))};
+  const r = await fetch("https://backend.commanderspellbook.com/find-my-combos",{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if (!r.ok) throw new Error("Commander Spellbook respondeu "+r.status);
+  const j = await r.json();
+  const res = j.results || j;
+  return {included: res.included||[], almost: res.almostIncluded||[]};
+}
+
+const vNames = v => (v.uses||[]).map(u=>u.card?.name).filter(Boolean);
+const vProduces = v => (v.produces||[]).map(p=>p.feature?.name||p.name).filter(Boolean);
+const isImpact = v => vProduces(v).some(n=>/infinite|win the game|win /i.test(n));
+const comboUrl = v => "https://commanderspellbook.com/combo/"+encodeURIComponent(v.id);
+
+function comboHtml(v, found, extraNote){
+  const names = vNames(v);
+  const steps = v.description || "";
+  const pre = [v.easyPrerequisites, v.notablePrerequisites].filter(Boolean).join("\n");
+  return `<div class="combo"><h3>${names.map(esc).join(" + ")}</h3>
+  <div class="small">Resultado: ${esc(vProduces(v).join(", ")||"não informado")}${v.manaNeeded?` &nbsp;|&nbsp; Mana: ${esc(v.manaNeeded)}`:""}${extraNote||""}</div>
+  ${pre?`<div class="small">Pré-requisitos: ${esc(pre).replace(/\n/g,"; ")}</div>`:""}
+  <div class="steps">${esc(steps)}</div>
+  <a href="${esc(comboUrl(v))}" target="_blank" rel="noopener">Ver no Commander Spellbook</a></div>`;
+}
+
+function render(cmdNames, deckMap, found, missing, a, combos, cmdCards){
+  const two = combos.included.filter(v=>vNames(v).length===2);
+  const mv = n => found.get(n.toLowerCase())?.cmc ?? 0;
+  const twoInfo = two.map(v=>{
+    const sum = vNames(v).reduce((s,n)=>s+mv(n),0);
+    return {v, impact:isImpact(v), early: sum<=CMC_CEDO, sum};
+  });
+  const earlyImpact = twoInfo.filter(x=>x.impact && x.early);
+  const lateImpact = twoInfo.filter(x=>x.impact && !x.early);
+  const chainExtra = a.extra.length>=2;
+
+  let floor = 1, reasons = [];
+  if (a.gc.length>3){floor=Math.max(floor,4);reasons.push(`${a.gc.length} Game Changers (o bracket 3 permite até 3)`);}
+  else if (a.gc.length>0){floor=Math.max(floor,3);reasons.push(`${a.gc.length} Game Changer(s): ${a.gc.join(", ")}`);}
+  if (a.mld.length){floor=Math.max(floor,4);reasons.push(`destruição em massa de terrenos: ${a.mld.join(", ")}`);}
+  if (chainExtra){floor=Math.max(floor,4);reasons.push(`${a.extra.length} cartas de turno extra (possível cadeia): ${a.extra.join(", ")}`);}
+  if (earlyImpact.length){floor=Math.max(floor,4);reasons.push(`${earlyImpact.length} combo(s) de 2 cartas que podem sair cedo`);}
+  if (lateImpact.length){floor=Math.max(floor,3);reasons.push(`${lateImpact.length} combo(s) de 2 cartas tardio(s)`);}
+
+  const label = floor===1 ? "1 ou 2" : String(floor);
+  $("verdict").innerHTML = `<h2>Bracket mínimo: ${label}</h2>
+  <div class="meter">${[1,2,3,4,5].map(n=>{const on = floor===1 ? n<=2 : n<=floor; return `<div class="seg ${on?"on":""}" style="${on?`background:${COLORS[n-1]}`:""}">${n}</div>`}).join("")}</div>
+  <div class="verdict">${reasons.length?`<ul class="flags">${reasons.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>`:"Nenhum Game Changer, combo de 2 cartas, extra turn em cadeia ou destruição em massa de terrenos encontrados. A lista cabe nos brackets 1 ou 2, conforme o poder e o tema do deck."}</div>
+  <p class="small">Tutores detectados: ${a.tutors.length}${a.tutors.length?` (${esc(a.tutors.slice(0,12).join(", "))}${a.tutors.length>12?"…":""})`:""}. Muitos tutores e boa velocidade empurram a lista para cima, mesmo sem acionar nenhuma regra acima. Combos de 2 cartas são tratados como "cedo" quando a soma do valor de mana das duas é ${CMC_CEDO} ou menos (ajuste CMC_CEDO no código).</p>`;
+
+  const issues=[];
+  issues.push(`Total de cartas: ${a.total} ${a.total===100?'<span class="tag ok">ok</span>':'<span class="tag warn">esperado: 100</span>'}`);
+  const okCards = cmdCards.filter(Boolean);
+  const notFoundCmd = cmdNames.filter((n,i)=>!cmdCards[i]);
+  if (okCards.length){
+    const ci = new Set(okCards.flatMap(c=>c.color_identity||[]));
+    const bad=[...deckMap.keys()].filter(n=>{const c=found.get(n.toLowerCase());return c&&(c.color_identity||[]).some(x=>!ci.has(x));});
+    issues.push(bad.length?`Fora da identidade de cor do(s) comandante(s): ${esc(bad.join(", "))} <span class="tag bad">verificar</span>`:`Identidade de cor <span class="tag ok">ok</span>`);
+  }
+  if (notFoundCmd.length) issues.push(`Comandante não encontrado no Scryfall: ${esc(notFoundCmd.join(", "))} <span class="tag bad">verificar o nome</span>`);
+  if (okCards.length===2){
+    const [x,y]=okCards, has=(c,k)=>((c.keywords||[]).map(w=>w.toLowerCase()).includes(k)||oracle(c).toLowerCase().includes(k));
+    const isBg=c=>/background/i.test(c.type_line||""), isDoc=c=>/time lord doctor/i.test(c.type_line||"");
+    const valid=(has(x,"partner")&&has(y,"partner"))||(has(x,"friends forever")&&has(y,"friends forever"))||(has(x,"choose a background")&&isBg(y))||(has(y,"choose a background")&&isBg(x))||(has(x,"doctor's companion")&&isDoc(y))||(has(y,"doctor's companion")&&isDoc(x));
+    issues.push(valid?`Par de comandantes <span class="tag ok">ok</span>`:`Par de comandantes: confira se a combinação é permitida (por exemplo, "Partner with" exige o parceiro específico) <span class="tag warn">verificar</span>`);
+  }
+  if (a.dupes.length) issues.push(`Cartas repetidas (fora terrenos básicos): ${esc(a.dupes.join(", "))} <span class="tag bad">singleton</span>`);
+  if (missing.length) issues.push(`Não encontradas no Scryfall: ${esc(missing.join(", "))} <span class="tag warn">revisar a grafia</span>`);
+  $("sanity").innerHTML = `<h2>Conferência da lista</h2><ul class="flags">${issues.map(i=>`<li>${i}</li>`).join("")}</ul>`;
+
+  let h = `<h2>Combos de 2 cartas (${two.length})</h2>`;
+  h += two.length ? twoInfo.sort((x,y)=>y.impact-x.impact).map(x=>comboHtml(x.v,found,` &nbsp;|&nbsp; <span class="tag ${x.impact?(x.early?"bad":"warn"):""}">${x.impact?(x.early?"cedo":"tardio"):"sem resultado infinito/vitória"}</span>`)).join("") : `<p class="small">Nenhum combo completo de 2 cartas na lista.</p>`;
+  const more = combos.included.filter(v=>vNames(v).length>2);
+  if (more.length) h += `<details style="margin-top:12px"><summary>Combos com 3 ou mais cartas (${more.length})</summary>${more.slice(0,40).map(v=>comboHtml(v,found)).join("")}</details>`;
+  const near = combos.almost.filter(v=>vNames(v).length===2).slice(0,15);
+  if (near.length) h += `<details style="margin-top:12px"><summary>Quase combos de 2 cartas: falta só uma (${near.length})</summary><p class="small">Se você adicionar a carta que falta, o combo se completa. Útil para saber o que evitar em brackets baixos.</p>${near.map(v=>comboHtml(v,found)).join("")}</details>`;
+  h += `<p class="small">Os passos dos combos vêm do Commander Spellbook, em inglês.</p>`;
+  $("combos").innerHTML = h;
+  $("out").hidden = false;
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+(async ()=>{
+  if (!new URLSearchParams(location.search).has("shared")) return;
+  try{
+    const c = await caches.open("shared-list");
+    const r = await c.match("shared-list");
+    if (r){ $("deck").value = await r.text(); $("status").textContent = "Lista recebida por compartilhamento."; await c.delete("shared-list"); }
+  }catch(e){}
+  history.replaceState(null,"",location.pathname);
+})();
+
+$("file").addEventListener("change", async e=>{
+  const f = e.target.files[0];
+  if (!f) return;
+  try{ $("deck").value = await f.text(); $("status").textContent = "Lista carregada: "+f.name; }
+  catch(err){ $("status").innerHTML = '<span class="err">Não foi possível ler o arquivo.</span>'; }
+});
+
+$("go").addEventListener("click", async ()=>{
+  const cmds = [$("cmd").value.trim(), $("cmd2").value.trim()].filter(Boolean).filter((n,i,arr)=>arr.findIndex(m=>m.toLowerCase()===n.toLowerCase())===i);
+  const deckMap = parseDeck($("deck").value);
+  if (!cmds.length || !deckMap.size){ $("status").innerHTML='<span class="err">Informe o comandante e a decklist.</span>'; return; }
+  cmds.forEach(cmd=>{ if (![...deckMap.keys()].some(n=>n.toLowerCase()===cmd.toLowerCase())) deckMap.set(cmd,1); });
+  $("go").disabled = true; $("out").hidden = true;
+  try{
+    $("status").textContent = "Buscando cartas no Scryfall…";
+    const {found, missing} = await fetchCards([...deckMap.keys()]);
+    $("status").textContent = "Buscando combos no Commander Spellbook…";
+    const combos = await fetchCombos(deckMap, cmds);
+    const a = analyzeCards(deckMap, found);
+    render(cmds, deckMap, found, missing, a, combos, cmds.map(n=>found.get(n.toLowerCase())));
+    $("status").textContent = "";
+  }catch(e){
+    $("status").innerHTML = `<span class="err">Falha na consulta: ${esc(e.message)}. Se estiver abrindo o arquivo direto do disco e o erro persistir, hospede a página (por exemplo, no GitHub Pages) e tente de novo.</span>`;
+  }finally{ $("go").disabled = false; }
+});
+</script>
+</body>
+</html>
